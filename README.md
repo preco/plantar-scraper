@@ -1,6 +1,6 @@
 # Scraper — Plantar Agronomia
 
-Scraper pessoal, gratuito, que roda a cada 20 minutos no GitHub Actions e grava no Neon (Postgres).
+Scraper pessoal, gratuito, que roda a cada 20 minutos e grava no Neon (Postgres). As execuções acontecem no GitHub Actions, mas o disparo é feito por um agendador externo (cron-job.org) — ver [Agendamento](#agendamento--cron-externo-cron-joborg).
 
 **Escopo — só isto:**
 - Tabela **Monte Castelo** (estação Ecowitt de Tubarão, ITWH 1090): temperatura, umidade, pressão, vento e chuva do dia.
@@ -14,7 +14,7 @@ Fontes (verificadas em 2026-12-05, sem login):
 
 ## Como funciona
 
-1. O GitHub Actions acorda a cada 20 minutos (minutos 3, 23 e 43 — fora do topo da hora, porque o GitHub atrasa agendamentos no minuto 0).
+1. O cron-job.org chama a API do GitHub a cada 20 minutos (minutos 7, 27 e 47) e dispara o workflow via `workflow_dispatch`.
 2. `scraper.py` busca o JSON da Ecowitt, converte as unidades imperiais (°F → °C, inHg → hPa, mph → km/h, polegadas → mm), baixa o `grafico.jpg`, detecta as caixas coloridas de valor em toda a imagem (não é um recorte fixo verde), pega a última — a mais à direita — e faz OCR.
 3. Grava **uma linha em `measurements`** com clima + nível do rio juntos, deduplicando por `measured_at` (um SELECT antes do INSERT — não há UNIQUE além do `id`). Se o OCR falhar ou divergir, o `river_level` fica NULL, mas a linha do clima é gravada mesmo assim.
 4. Atualiza a chuva do dia em `daily_measurements`: **uma linha por dia, confirmada pelo Thiago em 2026-12-05** — se já existir linha com `inserted_at` no dia (calendário UTC), faz UPDATE com a chuva do dia mais recente (e atualiza `updated_at`); senão, INSERT.
@@ -34,9 +34,42 @@ Detalhe: o arquivo `grafico.jpg` chega como PNG RGBA com fundo transparente, ape
 
 **Armadilha do timestamp:** o “Última atualização” da página é o timestamp da estação de Tubarão, não do sensor do rio. O horário do rio é o do último ponto do gráfico; no banco, o rio divide o `measured_at` da linha com o clima (ver a suposição abaixo) e o hash da imagem identifica a medição nos logs.
 
+## Agendamento — cron externo (cron-job.org)
+
+O disparo **não** é o `schedule:` do GitHub Actions. Ele existe no workflow como backup, mas nunca funcionou neste repositório.
+
+**Motivo aparente:** o cron do GitHub nunca registrou o agendamento. O workflow foi criado em 2026-12-05 13:23 com `schedule: 3,23,43 * * * *` e nenhuma execução agendada apareceu — só as manuais. Tentou-se re-registrar o cron com um commit novo (cron `7,27,47 * * * *`, commit `321e994`, 2026-12-05 17:36) e os ticks das 17:47, 18:07, 18:27 e 18:47 também não geraram nenhuma run, já fora da janela de ~1h que o GitHub leva para registrar um cron novo. É um problema conhecido e bem documentado do GitHub Actions (workflows agendados que silenciosamente nunca disparam, sem erro em lugar nenhum); não havia incidente ativo no githubstatus.com em 2026-12-05 e o repositório é privado e novo, então o auto-desligamento de 60 dias (só para repositórios públicos) não se aplica. A causa exata nunca foi identificada — o agendamento simplesmente não foi registrado pelo GitHub.
+
+**Solução em uso desde 2026-12-05 19:22:** o [cron-job.org](https://cron-job.org) (gratuito, sem plano pago) chama a API do GitHub a cada 20 minutos:
+
+- Job: **“Scraper Plantar Agronomia — trigger”** (ID 9018386), cron `7,27,47 * * * *`, fuso America/Sao_Paulo
+- `POST https://api.github.com/repos/preco/plantar-scraper/actions/workflows/scrape.yml/dispatches`, corpo `{"ref":"main"}`, cabeçalhos `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `Content-Type: application/json`
+- Notificação de falha ativada (avisa por e-mail após 1 falha)
+- Autenticação: token fine-grained do GitHub (`cron-job-org-trigger-3`, válido até 2027-12-05), com acesso só ao repositório `preco/plantar-scraper` e só permissão **Actions: Read and write**. O token vive só no cron-job.org — nunca vai para o chat, o código ou o repositório.
+
+**Prova de funcionamento:** o teste de disparo retornou HTTP 204 e gerou a run #8 em 2026-12-05 19:22 (33 s, sucesso): Monte Castelo 25,0 °C, 78%, 1020,3 hPa, 2,9 km/h NNE, rio 0,77 m Normal — medição inserida no Neon.
+
+O passo a passo completo (criação do token e do job) está em [`cron-job-org-setup.md`](cron-job-org-setup.md). **Atenção:** o GitHub mostra o valor do token uma única vez, na tela de criação — ele precisa ser copiado ali mesmo, antes de navegar para outro lugar. Dois tokens já foram perdidos assim e apagados.
+
+## Banco de dados — onde fica
+
+**Neon (Postgres 15), projeto `weather-app-2`, região `aws-us-east-2`, branch `main`, database `weather-app-2`.** O scraper se conecta pela `DATABASE_URL` (secret do GitHub) e **não cria as tabelas de dados** — elas já existem e pertencem ao usuário `perereco`. O usuário da connection string é o role `authenticator`, que recebeu estes GRANTs (executados pelo dono em 2026-12-05):
+
+```sql
+GRANT USAGE ON SCHEMA public TO authenticator;
+GRANT SELECT, INSERT, UPDATE ON public.measurements, public.daily_measurements, public.alert_state TO authenticator;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticator;
+```
+
+| Tabela | Papel |
+|---|---|
+| `measurements` | Uma linha por ciclo: clima de Monte Castelo + nível do rio juntos. |
+| `daily_measurements` | Uma linha por dia com a chuva do dia mais recente (UPDATE a cada ciclo). |
+| `alert_state` | Tabela interna do scraper (cooldown de 2h dos alertas). Única tabela criada para o projeto — o SQL está em [`alert_state.sql`](alert_state.sql). |
+
 ## Mapeamento do banco real (Neon weather-app-2)
 
-O esquema real foi obtido via API do Neon em 2026-12-05 (dump completo em `neon_schema_actual.sql`, referência em `schema.sql`). As tabelas **já existem** — o scraper nunca as cria (`DB_CREATE_TABLES` é ignorado para elas) e só garante a tabela interna `alert_state`. O mapeamento vive em `db_mapping.json` (o `db_mapping.example.json` é idêntico) e é carregado automaticamente; dá para passar outro com `--db-mapping` ou `DB_MAPPING_FILE`.
+O esquema real foi obtido via API do Neon em 2026-12-05 (dump completo em `neon_schema_actual.sql`, referência em `schema.sql`). As tabelas **já existem** — o scraper nunca as cria (`DB_CREATE_TABLES` é ignorado para elas) e só garante a tabela interna `alert_state`. O mapeamento vive em `db_mapping.json` (o `db_mapping.example.json` é o mesmo mapeamento, com o comentário de exemplo) e é carregado automaticamente; dá para passar outro com `--db-mapping` ou `DB_MAPPING_FILE`.
 
 | Origem | Coluna em `measurements` |
 |---|---|
@@ -78,6 +111,10 @@ O esquema real foi obtido via API do Neon em 2026-12-05 (dump completo em `neon_
    - `ALERT_EMAIL_TO` — `perereco@gmail.com`
 3. Em **Actions > Scrape Plantar Agronomia > Run workflow**, rode manualmente uma vez para testar.
 4. Confira os logs da execução e as tabelas no Neon. Se der erro de coluna/tabela inexistente, é o mapeamento — ajuste o `db_mapping.json` e rode de novo.
+5. **O arquivo `.github/workflows/scrape.yml` não pode ser alterado pela API do GitHub** (o App usado aqui não tem permissão de workflows — dá 403). Mudanças nele vão pela interface web do GitHub.
+
+### 4. Agendador externo (cron-job.org)
+O `schedule:` do workflow é só backup e nunca disparou (ver [Agendamento](#agendamento--cron-externo-cron-joborg)). O passo a passo completo está em [`cron-job-org-setup.md`](cron-job-org-setup.md): criar o token fine-grained no GitHub (só `preco/plantar-scraper`, só Actions Read and write, 1 ano) e o job no cron-job.org com a URL, o método POST, o corpo e os cabeçalhos exatos. Depois, use o **Run now** do job para testar: tem que aparecer uma execução `workflow_dispatch` no GitHub em ~30 segundos.
 
 ### Teste local (opcional)
 ```bash
@@ -91,9 +128,10 @@ python scraper.py --image grafico.jpg   # testa só o OCR num arquivo local
 
 ## Custos / limites (gratuitos)
 
-- **GitHub Actions:** grátis e ilimitado em repositório público. Em repositório privado, o plano Free inclui cerca de 2.000 minutos/mês — a cada 20 minutos são ~2.160 execuções/mês, e cada execução curta conta 1 minuto, então um repositório privado pode estourar um pouco. Prefira repositório público (o código não tem segredos; os segredos ficam nos Secrets).
+- **GitHub Actions:** grátis e ilimitado em repositório público. Em repositório privado, o plano Free inclui cerca de 2.000 minutos/mês — a cada 20 minutos são ~2.160 execuções/mês, e cada execução curta conta 1 minuto, então um repositório privado pode estourar um pouco. Prefira repositório público (o código não tem segredos; os segredos ficam nos Secrets). O agendador externo não muda essa conta: as execuções continuam acontecendo no Actions.
 - **Neon (free):** 0,5 GB de armazenamento — sobra para este volume.
 - **Resend (free):** 3.000 e-mails/mês, 100/dia. Com o cooldown de 2h, um dia inteiro de falha gera no máximo 12 alertas.
+- **cron-job.org:** gratuito, sem plano pago (mantido por doações).
 
 ## Solução de problemas
 
@@ -106,5 +144,5 @@ python scraper.py --image grafico.jpg   # testa só o OCR num arquivo local
 | OCR diverge da posição Y | A calibração `RIVER_AXIS_Y0`/`RIVER_AXIS_Y8` pode estar desatualizada se o site mudar o gráfico. Ajuste as variáveis no workflow ou no `.env`. |
 | E-mail não chega | Confira se `ALERT_EMAIL_TO` é o e-mail da conta Resend (obrigatório sem domínio verificado) e se a chave é “Sending access”. |
 | Wunderground vazio | Esperado e irrelevante: o Wunderground (ILAGUNI7) nem é buscado — não há tabela para ele no Neon real. |
-| Workflow não roda no horário | O GitHub pode atrasar agendamentos em horários de pico. Os minutos 3/23/43 reduzem isso, mas não garantem precisão de relógio. |
+| Nenhuma execução nova no GitHub | O `schedule:` do workflow nunca disparou neste repositório — o disparo real é o cron-job.org. Confira o histórico do job lá (o teste tem que retornar 204) e se o token não expirou (vale 1 ano, até 2027-12-05). Se o job estiver falhando, o cron-job.org avisa por e-mail. |
 | `tesseract: command not found` local | O `pip install pytesseract` instala só o wrapper; o binário precisa ser instalado no sistema (`apt install tesseract-ocr`). No Actions isso já está no workflow. |
