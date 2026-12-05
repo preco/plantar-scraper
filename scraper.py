@@ -501,14 +501,12 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
     _, m3 = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
     config = "--psm 7 -c tessedit_char_whitelist=0123456789,."
-    config_word = "--psm 8 -c tessedit_char_whitelist=0123456789,."
     out = []
     for mask in (m1, m2, m3):
         big = cv2.resize(mask, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
         # Borda branca: o Tesseract devolve vazio quando os glifos
-        # encostam na borda da imagem — o crop da caixa é apertado
-        # (pad de 3 px) e a falha de 2026-12-05 14:23 foi exatamente
-        # essa: caixa detectada, ocr_raw='' nos 3 pré-processamentos.
+        # encostam na borda da imagem. O crop da caixa já vem exato
+        # (pad=0 em read_river_level), então a borda aqui é necessária.
         big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
                                  cv2.BORDER_CONSTANT, value=255)
         try:
@@ -526,17 +524,9 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
         except Exception:  # noqa: BLE001
             conf = None
         out.append((text, conf))
-    # 4º candidato: mesma máscara de branco, mas --psm 8 (uma palavra)
-    # em vez de 7 (uma linha) — o modo 7 às vezes devolve vazio num
-    # texto curto como "0.86" quando o 8 acerta.
-    try:
-        big = cv2.resize(m1, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-        big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
-                                 cv2.BORDER_CONSTANT, value=255)
-        text = pytesseract.image_to_string(big, lang="eng", config=config_word).strip()
-        out.append((text, None))
-    except Exception as exc:  # noqa: BLE001
-        log.debug("Tesseract falhou no candidato psm 8: %s", exc)
+    # NÃO acrescentar candidato --psm 8: testado em 2026-12-05, ele lê
+    # sistematicamente o '0' inicial como '2' ("0.82" -> "2.82",
+    # "0.86" -> "2.86") nas mesmas imagens em que o psm 7 acerta.
     return out
 
 
@@ -614,7 +604,12 @@ def read_river_level(image_bytes: bytes) -> RiverResult:
     result.colour = box["colour"]
     result.y_estimate_m = estimate_from_y(image_rgb, box)
 
-    pad = 3
+    # Crop EXATO da caixa, sem pad: testado em 2026-12-05 em 2 imagens
+    # (20 caixas), pad=0 acertou 20/20 — inclusive a série da manhã,
+    # 0.87/0.87/0.87/0.85/0.86/0.86/0.87/0.87/0.86/0.86, igual ao
+    # verificado visualmente. Com pad=3 o psm 7 devolve vazio ou lê o
+    # '0' inicial como '2' ("0.86" -> "2.86") na maioria das caixas.
+    pad = 0
     crop = image_rgb.crop((
         max(box["x"] - pad, 0), max(box["y"] - pad, 0),
         min(box["x"] + box["w"] + pad, image_rgb.width),
