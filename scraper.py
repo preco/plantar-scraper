@@ -621,12 +621,29 @@ def read_river_level(image_bytes: bytes) -> RiverResult:
         min(box["y"] + box["h"] + pad, image_rgb.height),
     ))
     candidates = _ocr_candidates(crop)
-    best_value, best_raw, best_conf = None, "", None
+    # NÃO pegar o primeiro candidato legível: em 2026-12-05 14:27 o
+    # primeiro leu '2.86' quando o valor era 0,86 (o '0' virou '2') e
+    # só a checagem de divergência salvou de gravar um valor errado.
+    # Junta todos os valores legíveis e decide por consenso com a
+    # estimativa pela posição Y: o valor escolhido é o mais próximo
+    # do y_est; sem y_est, vale o valor mais repetido entre os
+    # candidatos (desempate: o primeiro). Isso usa a redundância dos
+    # 4 pré-processamentos em vez de confiar num só.
+    parsed = []
     for text, conf in candidates:
         v = _parse_value(text)
         if v is not None:
-            best_value, best_raw, best_conf = v, text, conf
-            break
+            parsed.append((v, text, conf))
+    best_value, best_raw, best_conf = None, "", None
+    if parsed:
+        if result.y_estimate_m is not None:
+            best_value, best_raw, best_conf = min(
+                parsed, key=lambda vc: abs(vc[0] - result.y_estimate_m))
+        else:
+            from collections import Counter
+            most_common = Counter(v for v, _, _ in parsed).most_common(1)[0][0]
+            best_value, best_raw, best_conf = next(
+                vc for vc in parsed if vc[0] == most_common)
     if best_value is None and candidates:
         best_raw = candidates[0][0]
         best_conf = candidates[0][1]
@@ -646,7 +663,8 @@ def read_river_level(image_bytes: bytes) -> RiverResult:
         result.status = "divergente"
         result.reason = (
             f"OCR={best_value} m diverge da estimativa pela posição Y "
-            f"({result.y_estimate_m} m, diferença > {DIVERGENCE_M} m)"
+            f"({result.y_estimate_m} m, diferença > {DIVERGENCE_M} m) — "
+            f"candidatos: {[f'{v} ({r!r})' for v, r, _ in parsed]}"
         )
         return result
     result.status = "ok"
