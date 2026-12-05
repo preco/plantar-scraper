@@ -638,9 +638,18 @@ def read_river_level(image_bytes: bytes) -> RiverResult:
 # ---------------------------------------------------------------- Neon (Postgres)
 # Esquema REAL (ver schema.sql e neon_schema_actual.sql). As tabelas
 # de dados JÁ existem — o scraper nunca as cria. A única tabela que
-# ele garante é alert_state (interna, nova), via ALERT_SCHEMA abaixo.
+# ele garante é alert_state (interna), via ALERT_SCHEMA abaixo — e só
+# se ela ainda não existir: o CREATE só roda após um SELECT em
+# information_schema confirmar a ausência. Isso importa porque o
+# usuário do DATABASE_URL não tem CREATE no schema public (falha
+# 2026-12-05, runs 47543268792 e 47544273736): o Postgres verifica a
+# permissão do CREATE TABLE IF NOT EXISTS mesmo quando a tabela já
+# existe, então emitir o CREATE sempre quebra a conexão. Se a tabela
+# não existir e o CREATE falhar por permissão, a coleta continua e os
+# alertas passam a ser enviados sem cooldown (ver ALERT_STATE_AVAILABLE).
 # DB_CREATE_TABLES=true é aceito mas IGNORADO para as tabelas de
 # dados (só loga um aviso): não há nada para criar.
+ALERT_STATE_AVAILABLE = True
 ALERT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS {alert_table} (
   {alert_key} text PRIMARY KEY,
@@ -662,21 +671,53 @@ def get_db(cfg: Config):
 
 
 def ensure_tables(conn, create_data_tables: bool = False) -> None:
-    """Garante só alert_state (tabela interna, nova).
+    """Garante alert_state (tabela interna) só se ela ainda não existir.
 
     As tabelas de dados (measurements, daily_measurements) JÁ existem
     no Neon e nunca são criadas aqui. DB_CREATE_TABLES=true é ignorado.
+
+    Primeiro verifica a existência com um SELECT em information_schema
+    (só precisa de SELECT, que o usuário do banco tem). Se a tabela já
+    existe, nenhum CREATE é emitido — o usuário sem permissão de CREATE
+    não quebra. Se não existe, tenta criar; se o CREATE falhar por
+    falta de permissão, marca ALERT_STATE_AVAILABLE=False e a coleta
+    continua (alertas sem cooldown, sem travar a gravação).
     """
+    global ALERT_STATE_AVAILABLE
+    table = _table("alert_state")
     with conn.cursor() as cur:
-        cols = DB_MAPPING["alert_state"]["columns"]
-        cur.execute(ALERT_SCHEMA.format(
-            alert_table=_ident(_table("alert_state")),
-            alert_key=_ident(cols["alert_key"]),
-            last_alert_at=_ident(cols["last_alert_at"]),
-            last_failure_at=_ident(cols["last_failure_at"]),
-            in_failure=_ident(cols["in_failure"]),
-            last_reason=_ident(cols["last_reason"]),
-        ))
+        cur.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name = %s",
+            (table,),
+        )
+        if cur.fetchone():
+            log.info("alert_state já existe — nenhum CREATE emitido")
+            ALERT_STATE_AVAILABLE = True
+            if create_data_tables:
+                log.warning(
+                    "DB_CREATE_TABLES=true é ignorado: measurements e "
+                    "daily_measurements já existem no Neon e nunca são criadas aqui"
+                )
+            return
+    try:
+        with conn.cursor() as cur:
+            cols = DB_MAPPING["alert_state"]["columns"]
+            cur.execute(ALERT_SCHEMA.format(
+                alert_table=_ident(table),
+                alert_key=_ident(cols["alert_key"]),
+                last_alert_at=_ident(cols["last_alert_at"]),
+                last_failure_at=_ident(cols["last_failure_at"]),
+                in_failure=_ident(cols["in_failure"]),
+                last_reason=_ident(cols["last_reason"]),
+            ))
+        log.info("alert_state criada")
+        ALERT_STATE_AVAILABLE = True
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "Não foi possível criar alert_state (%s) — a coleta continua "
+            "e os alertas serão enviados sem cooldown", exc)
+        ALERT_STATE_AVAILABLE = False
     if create_data_tables:
         log.warning(
             "DB_CREATE_TABLES=true é ignorado: measurements e "
@@ -819,15 +860,24 @@ def upsert_daily_measurement(conn, rain_daily_mm: float | None,
 
 # ---------------------------------------------------------------- alerta (Resend)
 def _alert_state(conn, key: str = "river_ocr") -> dict:
+    global ALERT_STATE_AVAILABLE
+    if not ALERT_STATE_AVAILABLE:
+        return {"last_alert_at": None, "last_failure_at": None, "in_failure": False}
     c = DB_MAPPING["alert_state"]["columns"]
     t = _ident(_table("alert_state"))
-    with conn.cursor() as cur:
-        cur.execute(
-            f"SELECT {_ident(c['last_alert_at'])}, {_ident(c['last_failure_at'])}, "
-            f"{_ident(c['in_failure'])} FROM {t} WHERE {_ident(c['alert_key'])}=%s",
-            (key,),
-        )
-        row = cur.fetchone()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_ident(c['last_alert_at'])}, {_ident(c['last_failure_at'])}, "
+                f"{_ident(c['in_failure'])} FROM {t} WHERE {_ident(c['alert_key'])}=%s",
+                (key,),
+            )
+            row = cur.fetchone()
+    except Exception as exc:  # noqa: BLE001
+        # Tabela ausente/sem acesso: alertas passam a ser sem cooldown.
+        ALERT_STATE_AVAILABLE = False
+        log.warning("Não foi possível ler alert_state (%s) — alertas sem cooldown", exc)
+        return {"last_alert_at": None, "last_failure_at": None, "in_failure": False}
     if not row:
         return {"last_alert_at": None, "last_failure_at": None, "in_failure": False}
     return {"last_alert_at": row[0], "last_failure_at": row[1], "in_failure": row[2]}
@@ -835,21 +885,28 @@ def _alert_state(conn, key: str = "river_ocr") -> dict:
 
 def _set_alert_state(conn, key: str, *, in_failure: bool, alerted: bool,
                      reason: str | None = None) -> None:
+    global ALERT_STATE_AVAILABLE
+    if not ALERT_STATE_AVAILABLE:
+        return
     c = DB_MAPPING["alert_state"]["columns"]
     t = _ident(_table("alert_state"))
-    with conn.cursor() as cur:
-        cur.execute(
-            f"""INSERT INTO {t} ({_ident(c['alert_key'])}, {_ident(c['last_alert_at'])},
-                 {_ident(c['last_failure_at'])}, {_ident(c['in_failure'])}, {_ident(c['last_reason'])})
-               VALUES (%s, %s, %s, %s, %s)
-               ON CONFLICT ({_ident(c['alert_key'])}) DO UPDATE SET
-                 {_ident(c['last_alert_at'])} = CASE WHEN %s THEN now() ELSE {t}.{_ident(c['last_alert_at'])} END,
-                 {_ident(c['last_failure_at'])} = CASE WHEN %s THEN now() ELSE {t}.{_ident(c['last_failure_at'])} END,
-                 {_ident(c['in_failure'])} = EXCLUDED.{_ident(c['in_failure'])},
-                 {_ident(c['last_reason'])} = EXCLUDED.{_ident(c['last_reason'])},
-                 updated_at = now()""",
-            (key, None, None, in_failure, reason, alerted, in_failure),
-        )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""INSERT INTO {t} ({_ident(c['alert_key'])}, {_ident(c['last_alert_at'])},
+                     {_ident(c['last_failure_at'])}, {_ident(c['in_failure'])}, {_ident(c['last_reason'])})
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT ({_ident(c['alert_key'])}) DO UPDATE SET
+                     {_ident(c['last_alert_at'])} = CASE WHEN %s THEN now() ELSE {t}.{_ident(c['last_alert_at'])} END,
+                     {_ident(c['last_failure_at'])} = CASE WHEN %s THEN now() ELSE {t}.{_ident(c['last_failure_at'])} END,
+                     {_ident(c['in_failure'])} = EXCLUDED.{_ident(c['in_failure'])},
+                     {_ident(c['last_reason'])} = EXCLUDED.{_ident(c['last_reason'])},
+                     updated_at = now()""",
+                (key, None, None, in_failure, reason, alerted, in_failure),
+            )
+    except Exception as exc:  # noqa: BLE001
+        ALERT_STATE_AVAILABLE = False
+        log.warning("Não foi possível gravar alert_state (%s) — alertas sem cooldown", exc)
 
 
 def send_resend_email(cfg: Config, subject: str, text: str,
