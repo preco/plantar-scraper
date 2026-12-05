@@ -1,0 +1,6 @@
+requests
+psycopg[binary]
+resend
+pillow
+opencv-python-headless
+pytesseract
