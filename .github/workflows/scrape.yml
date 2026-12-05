@@ -1,0 +1,42 @@
+name: Scrape Plantar Agronomia
+
+on:
+  # A cada 20 minutos, fora do topo da hora (o GitHub atrasa/descarta
+  # agendamentos no minuto 0 quando há muita carga).
+  schedule:
+    - cron: "3,23,43 * * * *"
+  workflow_dispatch:  # permite rodar manualmente em Actions > Run workflow
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Tesseract (OCR)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por
+          tesseract --version
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Rodar scraper
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          # EMAIL_FROM tem padrão no código: Alerta Rio <onboarding@resend.dev>
+          # Banco real (Neon weather-app-2): o db_mapping.json commitado
+          # no repositório já aponta para measurements e
+          # daily_measurements. DB_CREATE_TABLES é false por padrão e
+          # ignorado para as tabelas de dados, que já existem.
+        run: python scraper.py
