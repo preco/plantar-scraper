@@ -501,9 +501,16 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
     _, m3 = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
     config = "--psm 7 -c tessedit_char_whitelist=0123456789,."
+    config_word = "--psm 8 -c tessedit_char_whitelist=0123456789,."
     out = []
     for mask in (m1, m2, m3):
         big = cv2.resize(mask, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        # Borda branca: o Tesseract devolve vazio quando os glifos
+        # encostam na borda da imagem — o crop da caixa é apertado
+        # (pad de 3 px) e a falha de 2026-12-05 14:23 foi exatamente
+        # essa: caixa detectada, ocr_raw='' nos 3 pré-processamentos.
+        big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
+                                 cv2.BORDER_CONSTANT, value=255)
         try:
             text = pytesseract.image_to_string(big, lang="eng", config=config).strip()
         except Exception as exc:  # noqa: BLE001
@@ -519,6 +526,17 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
         except Exception:  # noqa: BLE001
             conf = None
         out.append((text, conf))
+    # 4º candidato: mesma máscara de branco, mas --psm 8 (uma palavra)
+    # em vez de 7 (uma linha) — o modo 7 às vezes devolve vazio num
+    # texto curto como "0.86" quando o 8 acerta.
+    try:
+        big = cv2.resize(m1, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
+                                 cv2.BORDER_CONSTANT, value=255)
+        text = pytesseract.image_to_string(big, lang="eng", config=config_word).strip()
+        out.append((text, None))
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Tesseract falhou no candidato psm 8: %s", exc)
     return out
 
 
@@ -1071,6 +1089,26 @@ def main(argv: list[str] | None = None) -> int:
                  river.ocr_raw, river.y_estimate_m, river.image_hash[:12])
         if river.status != "ok":
             log.warning("Rio: %s", river.reason)
+        if river.status != "ok" and not cfg.image_path:
+            # Segunda tentativa com imagem nova: o grafico.jpg é
+            # regerado a cada ~5 min e o download pode pegar a imagem
+            # no meio da regeneração (caixa detectada, OCR vazio —
+            # foi o que aconteceu em 2026-12-05 14:23). Espera 15 s,
+            # baixa de novo e fica com o melhor resultado.
+            import time as _time
+            _time.sleep(15)
+            try:
+                r2 = session.get(GRAFICO_URL, timeout=TIMEOUT)
+                r2.raise_for_status()
+                if r2.content != image_bytes:
+                    river2 = read_river_level(r2.content)
+                    log.info("Rio (2ª tentativa): status=%s valor=%s m ocr=%r hash=%s",
+                             river2.status, river2.value_m, river2.ocr_raw,
+                             river2.image_hash[:12])
+                    if river2.status == "ok":
+                        river, image_bytes = river2, r2.content
+            except Exception as exc:  # noqa: BLE001
+                log.warning("2ª tentativa do gráfico falhou: %s", exc)
     except Exception as exc:  # noqa: BLE001
         log.error("Falha ao buscar/processar o gráfico do rio: %s", exc)
         river = RiverResult(status="failed", reason=f"download/processamento falhou: {exc}")
