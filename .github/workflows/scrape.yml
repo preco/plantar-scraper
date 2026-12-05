@@ -3,9 +3,10 @@ name: Scrape Plantar Agronomia
 on:
   # A cada 20 minutos, fora do topo da hora (o GitHub atrasa/descarta
   # agendamentos no minuto 0 quando há muita carga).
+  # 2026-12-05: o cron 3,23,43 nunca disparou nenhuma vez (só runs manuais) — re-registrar o agendamento mudando os minutos.
   schedule:
-    - cron: "3,23,43 * * * *"
-  workflow_dispatch:  # permite rodar manualmente em Actions > Run workflow
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch: # permite rodar manualmente em Actions > Run workflow
 
 jobs:
   scrape:
