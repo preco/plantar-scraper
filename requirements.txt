@@ -1,6 +1,10 @@
-requests
-psycopg[binary]
-resend
-pillow
-opencv-python-headless
-pytesseract
+# Scraper Plantar Agronomia — dependências
+# Python 3.11+ recomendado (testado no GitHub Actions com 3.12)
+requests>=2.32
+psycopg[binary]>=3.2
+resend>=2.0
+pillow>=10.4
+opencv-python-headless>=4.10
+pytesseract>=0.3.13
+# pandas é opcional, só para análise local dos dados depois:
+# pandas>=2.2
