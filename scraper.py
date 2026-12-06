@@ -478,13 +478,19 @@ def detect_boxes(image_rgb) -> list[dict]:
 
 
 def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
-    """Tenta 3 pré-processamentos e devolve (texto, confiança) de cada.
+    """Tenta 3 pré-processamentos × 2 upscales e devolve (texto, confiança).
 
     1. Máscara de branco por HSV (S baixo, V alto) invertida — funciona
        para TODAS as cores, inclusive branco sobre amarelo.
     2. Canal azul com threshold — branco tem B alto, amarelo tem B baixo.
     3. Escala de cinza + Otsu invertido — só como último recurso.
     Nunca use só o método 3: branco sobre amarelo some nele.
+    Cada máscara roda em 3x e em 4x (6 candidatos no total): a caixa
+    de 1 casa decimal ("0.8", ~44 px de largura) é mais frágil no 3x —
+    em 2026-12-05 21:47 a run #16 voltou ocr='' nos 3 pré-processamentos
+    e a medição foi perdida, embora a caixa estivesse detectada e o
+    y_est fosse 0.7. No 4x as 3 máscaras leram '0.8' nas 2 imagens reais
+    testadas (20/20 caixas certas, sem releitura de '0' como '2').
     """
     import cv2
     import numpy as np
@@ -502,28 +508,30 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
 
     config = "--psm 7 -c tessedit_char_whitelist=0123456789,."
     out = []
-    for mask in (m1, m2, m3):
-        big = cv2.resize(mask, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-        # Borda branca: o Tesseract devolve vazio quando os glifos
-        # encostam na borda da imagem. O crop da caixa já vem exato
-        # (pad=0 em read_river_level), então a borda aqui é necessária.
-        big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
-                                 cv2.BORDER_CONSTANT, value=255)
-        try:
-            text = pytesseract.image_to_string(big, lang="eng", config=config).strip()
-        except Exception as exc:  # noqa: BLE001
-            log.debug("Tesseract falhou num candidato: %s", exc)
-            continue
-        conf = None
-        try:
-            data = pytesseract.image_to_data(
-                big, lang="eng", config=config, output_type=pytesseract.Output.DATAFRAME
-            )
-            vals = [float(c) for c in data["conf"].dropna() if float(c) >= 0]
-            conf = sum(vals) / len(vals) if vals else None
-        except Exception:  # noqa: BLE001
+    for fx in (3, 4):
+        for mask in (m1, m2, m3):
+            big = cv2.resize(mask, None, fx=fx, fy=fx,
+                             interpolation=cv2.INTER_CUBIC)
+            # Borda branca: o Tesseract devolve vazio quando os glifos
+            # encostam na borda da imagem. O crop da caixa já vem exato
+            # (pad=0 em read_river_level), então a borda aqui é necessária.
+            big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
+                                     cv2.BORDER_CONSTANT, value=255)
+            try:
+                text = pytesseract.image_to_string(big, lang="eng", config=config).strip()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Tesseract falhou num candidato: %s", exc)
+                continue
             conf = None
-        out.append((text, conf))
+            try:
+                data = pytesseract.image_to_data(
+                    big, lang="eng", config=config, output_type=pytesseract.Output.DATAFRAME
+                )
+                vals = [float(c) for c in data["conf"].dropna() if float(c) >= 0]
+                conf = sum(vals) / len(vals) if vals else None
+            except Exception:  # noqa: BLE001
+                conf = None
+            out.append((text, conf))
     # NÃO acrescentar candidato --psm 8: testado em 2026-12-05, ele lê
     # sistematicamente o '0' inicial como '2' ("0.82" -> "2.82",
     # "0.86" -> "2.86") nas mesmas imagens em que o psm 7 acerta.
@@ -623,7 +631,8 @@ def read_river_level(image_bytes: bytes) -> RiverResult:
     # estimativa pela posição Y: o valor escolhido é o mais próximo
     # do y_est; sem y_est, vale o valor mais repetido entre os
     # candidatos (desempate: o primeiro). Isso usa a redundância dos
-    # 4 pré-processamentos em vez de confiar num só.
+    # 6 candidatos (3 pré-processamentos × 2 upscales) em vez de
+    # confiar num só.
     parsed = []
     for text, conf in candidates:
         v = _parse_value(text)
