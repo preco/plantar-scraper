@@ -485,12 +485,24 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
     2. Canal azul com threshold — branco tem B alto, amarelo tem B baixo.
     3. Escala de cinza + Otsu invertido — só como último recurso.
     Nunca use só o método 3: branco sobre amarelo some nele.
-    Cada máscara roda em 3x e em 4x (6 candidatos no total): a caixa
+    Cada máscara roda em 3x, 4x, 5x e 6x (12 candidatos no total): a caixa
     de 1 casa decimal ("0.8", ~44 px de largura) é mais frágil no 3x —
     em 2026-12-05 21:47 a run #16 voltou ocr='' nos 3 pré-processamentos
     e a medição foi perdida, embora a caixa estivesse detectada e o
     y_est fosse 0.7. No 4x as 3 máscaras leram '0.8' nas 2 imagens reais
     testadas (20/20 caixas certas, sem releitura de '0' como '2').
+    Em 2026-12-07 o Thiago avisou que o e-mail de falha continuava
+    chegando em todo valor de 1 casa decimal, então o 5x e o 6x foram
+    acrescentados: validados localmente em 2026-12-07 no fixture real
+    "0.8", na imagem ao vivo "0.74" e em 50 caixas sintéticas de 1 e 2
+    casas decimais (alturas 26-42 px) — cada variante de 5x/6x acertou
+    49-50/50 e a m1-6x acertou 50/50; os erros observados continuam
+    sendo só do ponto decimal ("08", "0.38"), nunca troca de dígito,
+    então o consenso pela estimativa Y continua protegendo o valor.
+    Por fim, 2 candidatos extras com --psm 6 (bloco uniforme de
+    texto) na máscara m1 em 4x e 6x: o psm 6 às vezes lê caixas em que
+    o psm 7 devolve vazio, e nas sondas locais acertou 49/50 caixas
+    sintéticas e as 2 imagens reais. Total: 14 candidatos.
     """
     import cv2
     import numpy as np
@@ -508,7 +520,7 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
 
     config = "--psm 7 -c tessedit_char_whitelist=0123456789,."
     out = []
-    for fx in (3, 4):
+    for fx in (3, 4, 5, 6):
         for mask in (m1, m2, m3):
             big = cv2.resize(mask, None, fx=fx, fy=fx,
                              interpolation=cv2.INTER_CUBIC)
@@ -532,6 +544,28 @@ def _ocr_candidates(crop_rgb) -> list[tuple[str, float | None]]:
             except Exception:  # noqa: BLE001
                 conf = None
             out.append((text, conf))
+    # Resgate com --psm 6 (bloco uniforme de texto) na máscara m1:
+    # em 2026-12-06 a run #77 voltou ocr='' nos 6 candidatos psm 7
+    # numa caixa "0.8" (x=735 y=209 w=44 h=34, y_est 0.7) mesmo com
+    # o fix 4x já implantado — ou seja, há variação de renderização
+    # (ou de versão do Tesseract no runner) que o psm 7 não cobre.
+    # O psm 6 lê algumas dessas caixas. São só 2 candidatos extras
+    # e o consenso pela estimativa Y continua valendo, então o ruído
+    # extra não vira valor errado: um '0.38' fica a 0.32 do y_est,
+    # enquanto o '0.8' certo fica a 0.10.
+    for fx in (4, 6):
+        big = cv2.resize(m1, None, fx=fx, fy=fx,
+                         interpolation=cv2.INTER_CUBIC)
+        big = cv2.copyMakeBorder(big, 12, 12, 12, 12,
+                                 cv2.BORDER_CONSTANT, value=255)
+        try:
+            text = pytesseract.image_to_string(
+                big, lang="eng",
+                config="--psm 6 -c tessedit_char_whitelist=0123456789,.").strip()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Tesseract falhou no candidato psm 6: %s", exc)
+            continue
+        out.append((text, None))
     # NÃO acrescentar candidato --psm 8: testado em 2026-12-05, ele lê
     # sistematicamente o '0' inicial como '2' ("0.82" -> "2.82",
     # "0.86" -> "2.86") nas mesmas imagens em que o psm 7 acerta.
@@ -631,8 +665,8 @@ def read_river_level(image_bytes: bytes) -> RiverResult:
     # estimativa pela posição Y: o valor escolhido é o mais próximo
     # do y_est; sem y_est, vale o valor mais repetido entre os
     # candidatos (desempate: o primeiro). Isso usa a redundância dos
-    # 6 candidatos (3 pré-processamentos × 2 upscales) em vez de
-    # confiar num só.
+    # 14 candidatos (3 pré-processamentos × 4 upscales + 2 resgates
+    # psm 6) em vez de confiar num só.
     parsed = []
     for text, conf in candidates:
         v = _parse_value(text)
