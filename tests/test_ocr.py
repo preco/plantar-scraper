@@ -4,6 +4,11 @@ O gráfico corta o zero do decimal: 0,80 aparece como "0.8" (caixa de
 ~44 px, em vez de ~56 px). Em 2026-12-05 21:47 a run #16 falhou com
 ocr='' nessa caixa e a medição foi perdida; a correção foi rodar os
 3 pré-processamentos também em upscale 4x (6 candidatos no total).
+Em 2026-12-07 o Thiago avisou que a falha continuava em valores de
+1 casa decimal, então os upscales 5x e 6x foram acrescentados (12
+candidatos no total) e mais 2 resgates com --psm 6 na máscara m1
+(14 candidatos no total) — validados no fixture real "0.8", na
+imagem ao vivo e em 50 caixas sintéticas (ver /tmp/test_5x6x.py).
 
 Roda com (a partir de ~/workspace/plantar-scraper/):
     python -m unittest discover -s tests -v
