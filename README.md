@@ -19,6 +19,7 @@ Fontes (verificadas em 2026-12-05, sem login):
 3. Grava **uma linha em `measurements`** com clima + nível do rio juntos, deduplicando por `measured_at` (um SELECT antes do INSERT — não há UNIQUE além do `id`). Se o OCR falhar ou divergir, o `river_level` fica NULL, mas a linha do clima é gravada mesmo assim.
 4. Atualiza a chuva do dia em `daily_measurements`: **uma linha por dia, confirmada pelo Thiago em 2026-12-05** — se já existir linha com `inserted_at` no dia (calendário UTC), faz UPDATE com a chuva do dia mais recente (e atualiza `updated_at`); senão, INSERT.
 5. Se o OCR falhar, divergir ou o download falhar, envia um alerta por e-mail via Resend, com a imagem anexada. O alerta tem cooldown de 2 horas guardado na tabela `alert_state`, e um e-mail de recuperação é enviado quando a leitura volta a funcionar.
+6. Gera o dashboard diário (`docs/index.html`, ver [Dashboard](#dashboard-diário)): agregados do dia no Neon, na mesma conexão — sem custo extra relevante. O workflow commita a página 1x por hora e o GitHub Pages publica.
 
 ### OCR — o ponto delicado
 
@@ -27,12 +28,22 @@ As caixas mudam de cor **e** de posição conforme o nível (Baixo azul, Normal 
 - detecta retângulos saturados com OpenCV em toda a área do gráfico e ordena por X;
 - classifica a cor da caixa e guarda a categoria;
 - faz a máscara do texto branco por saturação/valor em HSV e inverte — **não** usa só threshold em escala de cinza, porque branco sobre amarelo quase não tem contraste em cinza (mas tem no canal azul / na saturação);
-- amplia 3x e roda o Tesseract com `--psm 7`;
+- amplia 3x, 4x, 5x e 6x e roda o Tesseract com `--psm 7` (mais 2 resgates com `--psm 6` na máscara do texto branco);
 - estima o nível pela posição Y do ponto logo abaixo da caixa (calibração em `RIVER_AXIS_Y0` / `RIVER_AXIS_Y8`, padrão 270 / 30 para a imagem 800×400) e marca como `divergente` se diferir mais de 0,15 m do OCR.
 
 Detalhe: o arquivo `grafico.jpg` chega como PNG RGBA com fundo transparente, apesar da extensão. O código compõe a transparência sobre branco antes do OCR — sem isso o fundo vira preto.
 
 **Armadilha do timestamp:** o “Última atualização” da página é o timestamp da estação de Tubarão, não do sensor do rio. O horário do rio é o do último ponto do gráfico; no banco, o rio divide o `measured_at` da linha com o clima (ver a suposição abaixo) e o hash da imagem identifica a medição nos logs.
+
+## Dashboard diário
+
+Página estática com os números do dia, publicada pelo GitHub Pages a partir de `docs/` da branch main: https://preco.github.io/plantar-scraper/
+
+Mostra: medições de hoje (n / 72 esperadas), temperatura mínima (com horário), máxima e média, nível do rio (última leitura), chuva do dia, umidade mín/máx/média, vento máximo, pressão mín/máx, resumo de ontem e as últimas 8 medições. O "dia" é o dia de calendário em America/Sao_Paulo.
+
+Como é gerado: `dashboard.py` (chamado no final de `scraper.py`) lê os agregados no Neon na mesma conexão da gravação e escreve `docs/index.html`. O workflow commita a página 1x por hora (só na execução do minuto 07 local) — o `git push` usa o `GITHUB_TOKEN` e nunca falha a coleta (o passo tem `continue-on-error`). A página é pública; os dados são clima e nível do rio, já públicos na origem.
+
+Por que não um dashboard "ao vivo" consultando o Neon a cada visita: no plano gratuito o banco dorme após 5 min sem uso e cada consulta que o acorda custa no mínimo 5 minutos de computação (100 CU-horas/mês por projeto). Gerar a página estática na execução que já existe custa praticamente zero.
 
 ## Agendamento — cron externo (cron-job.org)
 
