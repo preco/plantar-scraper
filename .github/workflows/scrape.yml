@@ -41,3 +41,16 @@ jobs:
           # daily_measurements. DB_CREATE_TABLES é false por padrão e
           # ignorado para as tabelas de dados, que já existem.
         run: python scraper.py
+      - name: Publicar dashboard (1x por hora)
+        if: success()
+        continue-on-error: true
+        run: |
+          if [ "$(date -u +%M)" -lt 20 ] || ! git cat-file -e origin/main:docs/index.html 2>/dev/null; then
+            git config user.name "muse-bot"
+            git config user.email "muse@local"
+            git add docs/index.html
+            if ! git diff --cached --quiet; then
+              git commit -m "Atualiza dashboard"
+              git push
+            fi
+          fi
