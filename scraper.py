@@ -1195,6 +1195,16 @@ def main(argv: list[str] | None = None) -> int:
         elif river.status != "ok":
             log.warning("Sem banco: alerta não enviado (sem estado de cooldown)")
 
+    # 5) Dashboard diário (docs/index.html): usa a mesma conexão, não
+    # bloqueia a coleta se falhar; o workflow commita 1x por hora e o
+    # GitHub Pages publica. update_dashboard nunca levanta exceção.
+    if conn:
+        try:
+            import dashboard
+            dashboard.update_dashboard(conn)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Dashboard não atualizado: %s", exc)
+
     return exit_code
 
 
