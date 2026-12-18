@@ -216,7 +216,8 @@ def fetch_stats(conn, now: datetime | None = None) -> dict:
     with conn.cursor() as cur:
         cur.execute(
             f"SELECT {ident('sensor_time')}, {ident('temperature_c')}, "
-            f"{ident('humidity_pct')} FROM {t} "
+            f"{ident('humidity_pct')}, {ident('wind_speed_kmh')}, "
+            f"{ident('wind_direction_cardinal')} FROM {t} "
             f"WHERE {ident('sensor_time')} >= %s "
             f"AND {ident('sensor_time')} < %s "
             f"AND {ident('temperature_c')} IS NOT NULL "
@@ -225,19 +226,24 @@ def fetch_stats(conn, now: datetime | None = None) -> dict:
             (start, end),
         )
         heat_rows = cur.fetchall()
-    heat = {"current": None, "current_at": None, "max": None, "max_at": None}
-    for at, temp, hum in heat_rows:
+    heat = {"current": None, "current_at": None, "current_temp": None,
+            "current_hum": None, "current_wind": None, "current_wdir": None,
+            "max": None, "max_at": None, "max_temp": None, "max_hum": None}
+    for at, temp, hum, wspd, wdir in heat_rows:
         value = heat_index_c(temp, hum)
         if value is None:
             continue
-        heat["current"], heat["current_at"] = value, at
+        heat.update(current=value, current_at=at, current_temp=temp,
+                    current_hum=hum, current_wind=wspd, current_wdir=wdir)
         if heat["max"] is None or value > heat["max"]:
-            heat["max"], heat["max_at"] = value, at
+            heat.update(max=value, max_at=at, max_temp=temp, max_hum=hum)
     if heat["current"] is None and stats["recent"]:
         # Ainda sem medição hoje (madrugada): usa a última registrada.
-        at, temp, hum = stats["recent"][0][:3]
+        at, temp, hum, _press, wspd, wdir = stats["recent"][0][:6]
         heat["current"] = heat_index_c(temp, hum)
-        heat["current_at"] = at if heat["current"] is not None else None
+        if heat["current"] is not None:
+            heat.update(current_at=at, current_temp=temp, current_hum=hum,
+                        current_wind=wspd, current_wdir=wdir)
     stats["heat"] = heat
 
     return stats
@@ -267,8 +273,71 @@ thead th { background: #e8eef3; font-size: 12px; text-transform: uppercase;
   letter-spacing: .04em; color: #5a6b7a; }
 tbody tr + tr td { border-top: 1px solid #eef1f4; }
 .foot { color: #5a6b7a; font-size: 12px; margin: 20px 0 8px; line-height: 1.5; }
+.labelrow { display: flex; align-items: center; gap: 6px; }
+.hint { width: 18px; height: 18px; border-radius: 50%; flex: none;
+  border: 1px solid #b9c6d2; background: #eef3f7; color: #5a6b7a;
+  font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
+.hint-body { margin-top: 10px; font-size: 13px; color: #3c4c5a;
+  line-height: 1.55; border-top: 1px solid #eef1f4; padding-top: 10px; }
+.hint-body p { margin: 0 0 8px; }
+.hint-body code { display: block; background: #eef3f7; border-radius: 6px;
+  padding: 8px 10px; font-size: 11.5px; line-height: 1.5;
+  overflow-x: auto; white-space: nowrap; }
+[hidden] { display: none; }
 @media (max-width: 480px) { .card .big { font-size: 24px; } }
 """
+
+
+def _heat_hint_html(heat: dict) -> str:
+    """Explicação do cálculo da sensação térmica, com os dados reais da
+    medição atual e da máxima do dia (atrás do botão '?')."""
+    def fahr(temp_c) -> str:
+        return _fmt_num(float(temp_c) * 9 / 5 + 32) if temp_c is not None else "—"
+
+    lines = [
+        "<p><strong>Como é calculado:</strong> índice de calor (regressão "
+        "de Rothfusz, usada pelo NOAA), a partir da temperatura e da "
+        "umidade relativa do mesmo instante. O corpo esfria evaporando "
+        "suor; com o ar úmido a evaporação cai e a sensação fica acima "
+        "da temperatura do ar.</p>"
+    ]
+    if heat.get("current") is not None:
+        lines.append(
+            f"<p><strong>Agora</strong> (medição das "
+            f"{_fmt_time(heat.get('current_at'))}): "
+            f"{_fmt_num(heat.get('current_temp'))} °C × "
+            f"{_fmt_num(heat.get('current_hum'), 0)}% de umidade → "
+            f"sensação de <strong>{_fmt_num(heat.get('current'))} °C</strong>. "
+            f"Na fórmula: {_fmt_num(heat.get('current_temp'))} °C = "
+            f"{fahr(heat.get('current_temp'))} °F, e o polinômio abaixo "
+            f"devolve {fahr(heat.get('current'))} °F.</p>"
+        )
+    if heat.get("max") is not None:
+        lines.append(
+            f"<p><strong>Máxima do dia</strong> (às "
+            f"{_fmt_time(heat.get('max_at'))}): "
+            f"{_fmt_num(heat.get('max_temp'))} °C × "
+            f"{_fmt_num(heat.get('max_hum'), 0)}% de umidade → "
+            f"<strong>{_fmt_num(heat.get('max'))} °C</strong> de sensação.</p>"
+        )
+    wind_note = ""
+    if heat.get("current_wind") is not None:
+        wind_note = (
+            f" O vento agora é de {_fmt_num(heat.get('current_wind'), 0)} "
+            f"km/h {_fmt_dir(heat.get('current_wdir'))} e não entra na "
+            f"conta: com vento forte a sensação real tende a ser menor; "
+            f"no sol direto, maior."
+        )
+    lines.append(
+        "<p>A fórmula pressupõe sombra e vento fraco." + wind_note + "</p>"
+        "<p>Polinômio de Rothfusz (T em °F, UR em %; coeficientes "
+        "arredondados aqui; abaixo de ~27 °C vale uma fórmula simples, "
+        "de Steadman):</p>"
+        "<code>HI = −42,379 + 2,049·T + 10,143·UR − 0,225·T·UR "
+        "− 0,00684·T² − 0,0548·UR² + 0,00123·T²·UR "
+        "+ 0,000853·T·UR² − 0,00000199·T²·UR²</code>"
+    )
+    return "".join(lines)
 
 
 def render_html(stats: dict) -> str:
@@ -327,9 +396,10 @@ Atualizado às {gen_str} (horário de Brasília) • atualiza sozinho a cada 20 
 <div class="card"><div class="label">Chuva do dia</div>
 <div class="big">{_fmt_num(rain['value'])} mm</div>
 <div class="small">acumulado da estação</div></div>
-<div class="card wide"><div class="label">Sensação térmica</div>
+<div class="card wide"><div class="labelrow"><span class="label">Sensação térmica</span><button type="button" class="hint" data-target="heat-hint" aria-label="Como a sensação térmica é calculada">?</button></div>
 <div class="big">{_fmt_num(heat.get('current'))} °C</div>
-<div class="small">agora, às {_fmt_time(heat.get('current_at'))} • máxima do dia {_fmt_num(heat.get('max'))} °C às {_fmt_time(heat.get('max_at'))} • índice de calor (temperatura + umidade, sombra e vento fraco)</div></div>
+<div class="small">agora, às {_fmt_time(heat.get('current_at'))} • máxima do dia {_fmt_num(heat.get('max'))} °C às {_fmt_time(heat.get('max_at'))}</div>
+<div class="hint-body" id="heat-hint" hidden>{_heat_hint_html(heat)}</div></div>
 <div class="card"><div class="label">Umidade</div>
 <div class="big">{_fmt_num(day['havg'], 0)} %</div>
 <div class="small">mín {_fmt_num(day['hmin'], 0)} % • máx {_fmt_num(day['hmax'], 0)} %</div></div>
@@ -353,6 +423,14 @@ Atualizado às {gen_str} (horário de Brasília) • atualiza sozinho a cada 20 
 automaticamente pelo scraper; os dados são coletados a cada 20 minutos e
 a página é republicada a cada hora.</p>
 </div>
+<script>
+document.querySelectorAll('.hint').forEach(function (b) {{
+  b.addEventListener('click', function () {{
+    var body = document.getElementById(b.dataset.target);
+    if (body) body.hidden = !body.hidden;
+  }});
+}});
+</script>
 </body>
 </html>
 """
