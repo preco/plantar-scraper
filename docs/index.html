@@ -29,6 +29,17 @@ thead th { background: #e8eef3; font-size: 12px; text-transform: uppercase;
   letter-spacing: .04em; color: #5a6b7a; }
 tbody tr + tr td { border-top: 1px solid #eef1f4; }
 .foot { color: #5a6b7a; font-size: 12px; margin: 20px 0 8px; line-height: 1.5; }
+.labelrow { display: flex; align-items: center; gap: 6px; }
+.hint { width: 18px; height: 18px; border-radius: 50%; flex: none;
+  border: 1px solid #b9c6d2; background: #eef3f7; color: #5a6b7a;
+  font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
+.hint-body { margin-top: 10px; font-size: 13px; color: #3c4c5a;
+  line-height: 1.55; border-top: 1px solid #eef1f4; padding-top: 10px; }
+.hint-body p { margin: 0 0 8px; }
+.hint-body code { display: block; background: #eef3f7; border-radius: 6px;
+  padding: 8px 10px; font-size: 11.5px; line-height: 1.5;
+  overflow-x: auto; white-space: nowrap; }
+[hidden] { display: none; }
 @media (max-width: 480px) { .card .big { font-size: 24px; } }
 </style>
 </head>
@@ -36,32 +47,33 @@ tbody tr + tr td { border-top: 1px solid #eef1f4; }
 <div class="wrap">
 <h1>Monte Castelo • Rio Tubarão</h1>
 <p class="sub">Dashboard diário — sexta-feira, 18/12/2026<br>
-Atualizado às 10:07 (horário de Brasília) • atualiza sozinho a cada 20 min</p>
+Atualizado às 11:07 (horário de Brasília) • atualiza sozinho a cada 20 min</p>
 <div class="grid">
 <div class="card"><div class="label">Medições hoje</div>
-<div class="big">32 / 72</div>
-<div class="small">última às 10:06</div></div>
+<div class="big">35 / 72</div>
+<div class="small">última às 11:05</div></div>
 <div class="card"><div class="label">Nível do rio</div>
-<div class="big">0,75 m</div>
-<div class="small">última leitura às 10:06</div></div>
+<div class="big">0,72 m</div>
+<div class="small">última leitura às 11:05</div></div>
 <div class="card"><div class="label">Temperatura mínima</div>
 <div class="big">22,5 °C</div>
 <div class="small">às 02:47</div></div>
 <div class="card"><div class="label">Temperatura máxima</div>
-<div class="big">31,9 °C</div>
-<div class="small">às 10:06</div></div>
+<div class="big">33,3 °C</div>
+<div class="small">às 11:05</div></div>
 <div class="card"><div class="label">Temperatura média</div>
-<div class="big">25,1 °C</div>
-<div class="small">média das 32 medições do dia</div></div>
+<div class="big">25,8 °C</div>
+<div class="small">média das 35 medições do dia</div></div>
 <div class="card"><div class="label">Chuva do dia</div>
 <div class="big">0,0 mm</div>
 <div class="small">acumulado da estação</div></div>
-<div class="card wide"><div class="label">Sensação térmica</div>
-<div class="big">36,8 °C</div>
-<div class="small">agora, às 10:06 • máxima do dia 36,8 °C às 10:06 • índice de calor (temperatura + umidade, sombra e vento fraco)</div></div>
+<div class="card wide"><div class="labelrow"><span class="label">Sensação térmica</span><button type="button" class="hint" data-target="heat-hint" aria-label="Como a sensação térmica é calculada">?</button></div>
+<div class="big">39,2 °C</div>
+<div class="small">agora, às 11:05 • máxima do dia 39,2 °C às 11:05</div>
+<div class="hint-body" id="heat-hint" hidden><p><strong>Como é calculado:</strong> índice de calor (regressão de Rothfusz, usada pelo NOAA), a partir da temperatura e da umidade relativa do mesmo instante. O corpo esfria evaporando suor; com o ar úmido a evaporação cai e a sensação fica acima da temperatura do ar.</p><p><strong>Agora</strong> (medição das 11:05): 33,3 °C × 57% de umidade → sensação de <strong>39,2 °C</strong>. Na fórmula: 33,3 °C = 91,9 °F, e o polinômio abaixo devolve 102,6 °F.</p><p><strong>Máxima do dia</strong> (às 11:05): 33,3 °C × 57% de umidade → <strong>39,2 °C</strong> de sensação.</p><p>A fórmula pressupõe sombra e vento fraco. O vento agora é de 5 km/h ESE e não entra na conta: com vento forte a sensação real tende a ser menor; no sol direto, maior.</p><p>Polinômio de Rothfusz (T em °F, UR em %; coeficientes arredondados aqui; abaixo de ~27 °C vale uma fórmula simples, de Steadman):</p><code>HI = −42,379 + 2,049·T + 10,143·UR − 0,225·T·UR − 0,00684·T² − 0,0548·UR² + 0,00123·T²·UR + 0,000853·T·UR² − 0,00000199·T²·UR²</code></div></div>
 <div class="card"><div class="label">Umidade</div>
-<div class="big">77 %</div>
-<div class="small">mín 60 % • máx 87 %</div></div>
+<div class="big">75 %</div>
+<div class="small">mín 57 % • máx 87 %</div></div>
 <div class="card"><div class="label">Vento máximo</div>
 <div class="big">11,6 km/h</div>
 <div class="small">NNO às 04:44</div></div>
@@ -75,12 +87,20 @@ Atualizado às 10:07 (horário de Brasília) • atualiza sozinho a cada 20 min<
 <table>
 <thead><tr><th>Hora</th><th>Temp °C</th><th>Umid %</th><th>Pressão hPa</th>
 <th>Vento</th><th>Rio m</th></tr></thead>
-<tbody><tr><td>10:06</td><td>31,9</td><td>60</td><td>1014</td><td>4 ENE</td><td>0,75</td></tr><tr><td>09:44</td><td>31,4</td><td>60</td><td>1015</td><td>1 ENE</td><td>0,75</td></tr><tr><td>09:27</td><td>30,8</td><td>61</td><td>1015</td><td>9 ENE</td><td>0,74</td></tr><tr><td>09:03</td><td>30,0</td><td>63</td><td>1015</td><td>5 E</td><td>0,75</td></tr><tr><td>08:45</td><td>28,8</td><td>67</td><td>1015</td><td>1 N</td><td>0,74</td></tr><tr><td>08:22</td><td>28,3</td><td>68</td><td>1015</td><td>1 ONO</td><td>0,74</td></tr><tr><td>08:04</td><td>27,5</td><td>69</td><td>1015</td><td>6 N</td><td>0,75</td></tr><tr><td>07:46</td><td>27,0</td><td>70</td><td>1015</td><td>9 NNE</td><td>0,74</td></tr></tbody>
+<tbody><tr><td>11:05</td><td>33,3</td><td>57</td><td>1014</td><td>5 ESE</td><td>0,72</td></tr><tr><td>10:43</td><td>32,8</td><td>57</td><td>1014</td><td>4 E</td><td>0,74</td></tr><tr><td>10:27</td><td>32,3</td><td>58</td><td>1014</td><td>10 NNE</td><td>0,74</td></tr><tr><td>10:06</td><td>31,9</td><td>60</td><td>1014</td><td>4 ENE</td><td>0,75</td></tr><tr><td>09:44</td><td>31,4</td><td>60</td><td>1015</td><td>1 ENE</td><td>0,75</td></tr><tr><td>09:27</td><td>30,8</td><td>61</td><td>1015</td><td>9 ENE</td><td>0,74</td></tr><tr><td>09:03</td><td>30,0</td><td>63</td><td>1015</td><td>5 E</td><td>0,75</td></tr><tr><td>08:45</td><td>28,8</td><td>67</td><td>1015</td><td>1 N</td><td>0,74</td></tr></tbody>
 </table>
 <p class="foot">Fonte: plantaragronomia.eng.br — estação Ecowitt ITWH 1090
 (Monte Castelo, Tubarão) e gráfico do nível do Rio Tubarão. Página gerada
 automaticamente pelo scraper; os dados são coletados a cada 20 minutos e
 a página é republicada a cada hora.</p>
 </div>
+<script>
+document.querySelectorAll('.hint').forEach(function (b) {
+  b.addEventListener('click', function () {
+    var body = document.getElementById(b.dataset.target);
+    if (body) body.hidden = !body.hidden;
+  });
+});
+</script>
 </body>
 </html>
