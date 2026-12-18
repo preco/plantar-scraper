@@ -376,7 +376,7 @@ def render_html(stats: dict) -> str:
 <div class="wrap">
 <h1>Monte Castelo • Rio Tubarão</h1>
 <p class="sub">Dashboard diário — {_fmt_day(stats['today'])}<br>
-Atualizado às {gen_str} (horário de Brasília) • atualiza sozinho a cada 20 min</p>
+Atualizado às {gen_str} (horário de Brasília) • dados coletados a cada 20 min, página republicada a cada hora</p>
 <div class="grid">
 <div class="card"><div class="label">Medições hoje</div>
 <div class="big">{day['n']} / {EXPECTED_PER_DAY}</div>
