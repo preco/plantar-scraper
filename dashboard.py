@@ -66,6 +66,35 @@ def _fmt_day(d: date) -> str:
     return f"{WEEKDAYS_PT[d.weekday()]}, {d.strftime('%d/%m/%Y')}"
 
 
+def heat_index_c(temp_c, humidity_pct):
+    """Sensação térmica (índice de calor) em °C, a partir de temperatura
+    e umidade relativa — regressão de Rothfusz usada pelo NOAA (EUA).
+
+    O corpo esfria evaporando suor; com o ar úmido a evaporação cai e a
+    sensação fica acima da temperatura do ar. A fórmula pressupõe sombra
+    e vento fraco: sol direto aumenta a sensação real, vento diminui.
+    Abaixo de ~27 °C o efeito é pequeno e vale a fórmula simples de
+    Steadman; acima, o polinômio de Rothfusz (em °F), com os ajustes do
+    NOAA para umidade muito baixa ou muito alta.
+    """
+    if temp_c is None or humidity_pct is None:
+        return None
+    t = float(temp_c) * 9 / 5 + 32  # °F
+    rh = float(humidity_pct)
+    simple = 0.5 * (t + 61.0 + (t - 68.0) * 1.2 + rh * 0.094)
+    hi = (simple + t) / 2
+    if hi >= 80:
+        hi = (-42.379 + 2.04901523 * t + 10.14333127 * rh
+              - 0.22475541 * t * rh - 0.00683783 * t * t
+              - 0.05481717 * rh * rh + 0.00122874 * t * t * rh
+              + 0.00085282 * t * rh * rh - 0.00000199 * t * t * rh * rh)
+        if rh < 13 and 80 <= t <= 112:
+            hi -= ((13 - rh) / 4) * ((17 - abs(t - 95)) / 17) ** 0.5
+        elif rh > 85 and 80 <= t <= 87:
+            hi += ((rh - 85) / 10) * ((87 - t) / 5)
+    return (hi - 32) * 5 / 9
+
+
 def fetch_stats(conn, now: datetime | None = None) -> dict:
     """Lê os agregados do dia (e de ontem) no Neon. Não grava nada."""
     import scraper
@@ -180,6 +209,37 @@ def fetch_stats(conn, now: datetime | None = None) -> dict:
         )
         stats["recent"] = cur.fetchall()
 
+    # Sensação térmica: calculada medição a medição (temperatura +
+    # umidade do mesmo instante), então busca os pares do dia inteiro
+    # — no máximo 72 linhas — e tira a atual e a máxima em Python.
+    start, end = _day_bounds_utc(today)
+    with conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {ident('sensor_time')}, {ident('temperature_c')}, "
+            f"{ident('humidity_pct')} FROM {t} "
+            f"WHERE {ident('sensor_time')} >= %s "
+            f"AND {ident('sensor_time')} < %s "
+            f"AND {ident('temperature_c')} IS NOT NULL "
+            f"AND {ident('humidity_pct')} IS NOT NULL "
+            f"ORDER BY {ident('sensor_time')} ASC",
+            (start, end),
+        )
+        heat_rows = cur.fetchall()
+    heat = {"current": None, "current_at": None, "max": None, "max_at": None}
+    for at, temp, hum in heat_rows:
+        value = heat_index_c(temp, hum)
+        if value is None:
+            continue
+        heat["current"], heat["current_at"] = value, at
+        if heat["max"] is None or value > heat["max"]:
+            heat["max"], heat["max_at"] = value, at
+    if heat["current"] is None and stats["recent"]:
+        # Ainda sem medição hoje (madrugada): usa a última registrada.
+        at, temp, hum = stats["recent"][0][:3]
+        heat["current"] = heat_index_c(temp, hum)
+        heat["current_at"] = at if heat["current"] is not None else None
+    stats["heat"] = heat
+
     return stats
 
 
@@ -218,6 +278,7 @@ def render_html(stats: dict) -> str:
     river = stats["river"]
     rain = stats["rain"]
     wind = stats["wind_max"]
+    heat = stats.get("heat") or {}
     generated = _to_local(stats["generated_at"])
     gen_str = generated.strftime("%H:%M") if generated else "—"
 
@@ -266,6 +327,9 @@ Atualizado às {gen_str} (horário de Brasília) • atualiza sozinho a cada 20 
 <div class="card"><div class="label">Chuva do dia</div>
 <div class="big">{_fmt_num(rain['value'])} mm</div>
 <div class="small">acumulado da estação</div></div>
+<div class="card wide"><div class="label">Sensação térmica</div>
+<div class="big">{_fmt_num(heat.get('current'))} °C</div>
+<div class="small">agora, às {_fmt_time(heat.get('current_at'))} • máxima do dia {_fmt_num(heat.get('max'))} °C às {_fmt_time(heat.get('max_at'))} • índice de calor (temperatura + umidade, sombra e vento fraco)</div></div>
 <div class="card"><div class="label">Umidade</div>
 <div class="big">{_fmt_num(day['havg'], 0)} %</div>
 <div class="small">mín {_fmt_num(day['hmin'], 0)} % • máx {_fmt_num(day['hmax'], 0)} %</div></div>
