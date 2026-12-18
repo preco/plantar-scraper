@@ -83,10 +83,18 @@ def _stats_conn():
             (0.76, datetime(2026, 12, 8, 10, 47)),
             (2.5, datetime(2026, 12, 8, 10, 47)),
         ],
-        fetchall_results=[[
-            (datetime(2026, 12, 8, 10, 47), 24.1, 84, 1010.5, 6.4, "SSE", 0.76),
-            (datetime(2026, 12, 8, 10, 27), 24.3, 83, 1010.7, 5.1, "SE", 0.76),
-        ]],
+        fetchall_results=[
+            [
+                (datetime(2026, 12, 8, 10, 47), 24.1, 84, 1010.5, 6.4, "SSE", 0.76),
+                (datetime(2026, 12, 8, 10, 27), 24.3, 83, 1010.7, 5.1, "SE", 0.76),
+            ],
+            # Pares temperatura/umidade do dia p/ sensação térmica.
+            [
+                (datetime(2026, 12, 8, 8, 7), 18.5, 90),
+                (datetime(2026, 12, 8, 10, 47), 24.1, 84),
+                (datetime(2026, 12, 8, 17, 27), 28.3, 60),
+            ],
+        ],
     )
 
 
@@ -118,6 +126,12 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(stats["rain"], {"value": 2.5, "at": datetime(2026, 12, 8, 10, 47)})
         self.assertEqual(stats["prev"]["n"], 72)
         self.assertEqual(len(stats["recent"]), 2)
+        # Sensação térmica: atual e máxima vêm do par mais quente do dia
+        # (28,3 °C com 60% -> ~29,9 °C de sensação).
+        self.assertAlmostEqual(stats["heat"]["current"], 29.9, delta=1.0)
+        self.assertEqual(stats["heat"]["current_at"], datetime(2026, 12, 8, 17, 27))
+        self.assertAlmostEqual(stats["heat"]["max"], 29.9, delta=1.0)
+        self.assertEqual(stats["heat"]["max_at"], datetime(2026, 12, 8, 17, 27))
         # A janela do dia pedida ao banco é a local (03:00 UTC a 03:00 UTC).
         conn = _stats_conn()
         dashboard.fetch_stats(conn, now=now)
@@ -142,6 +156,17 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("Atualizado às 08:00", html)
         self.assertIn("terça-feira, 08/12/2026", html)
         self.assertIn("24,1", html)       # linha das últimas medições
+        self.assertIn("Sensação térmica", html)
+
+    def test_heat_index_matches_noaa_chart(self):
+        # Valores da tabela do NOAA (índice de calor), convertidos p/ °C.
+        self.assertAlmostEqual(dashboard.heat_index_c(30, 70), 35.0, delta=0.6)
+        self.assertAlmostEqual(dashboard.heat_index_c(32.2, 70), 40.6, delta=0.6)
+        self.assertAlmostEqual(dashboard.heat_index_c(35, 60), 45.0, delta=0.6)
+        # Abaixo de ~27 °C a sensação fica perto da temperatura do ar.
+        self.assertAlmostEqual(dashboard.heat_index_c(25, 60), 25.1, delta=0.3)
+        self.assertIsNone(dashboard.heat_index_c(None, 60))
+        self.assertIsNone(dashboard.heat_index_c(30, None))
 
     def test_render_html_empty_day(self):
         conn = FakeConn(
