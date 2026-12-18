@@ -88,11 +88,11 @@ def _stats_conn():
                 (datetime(2026, 12, 8, 10, 47), 24.1, 84, 1010.5, 6.4, "SSE", 0.76),
                 (datetime(2026, 12, 8, 10, 27), 24.3, 83, 1010.7, 5.1, "SE", 0.76),
             ],
-            # Pares temperatura/umidade do dia p/ sensação térmica.
+            # Pares temperatura/umidade/vento do dia p/ sensação térmica.
             [
-                (datetime(2026, 12, 8, 8, 7), 18.5, 90),
-                (datetime(2026, 12, 8, 10, 47), 24.1, 84),
-                (datetime(2026, 12, 8, 17, 27), 28.3, 60),
+                (datetime(2026, 12, 8, 8, 7), 18.5, 90, 3.0, "S"),
+                (datetime(2026, 12, 8, 10, 47), 24.1, 84, 6.4, "SSE"),
+                (datetime(2026, 12, 8, 17, 27), 28.3, 60, 12.0, "NE"),
             ],
         ],
     )
@@ -157,6 +157,12 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("terça-feira, 08/12/2026", html)
         self.assertIn("24,1", html)       # linha das últimas medições
         self.assertIn("Sensação térmica", html)
+        # Botão '?' com a explicação usando os dados reais da medição
+        # (28,3 °C × 60% de umidade, vento de 12 km/h NE fora da conta).
+        self.assertIn('class="hint"', html)
+        self.assertIn("28,3 °C × 60% de umidade", html)
+        self.assertIn("vento agora é de 12 km/h NE", html)
+        self.assertIn("Rothfusz", html)
 
     def test_heat_index_matches_noaa_chart(self):
         # Valores da tabela do NOAA (índice de calor), convertidos p/ °C.
