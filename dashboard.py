@@ -19,7 +19,13 @@ measured_at (que o banco guarda em UTC ingênuo). A chuva do dia é a
 atualizado a cada ciclo). A contagem esperada é 72 medições/dia (uma
 a cada 20 minutos).
 """
+import base64
 import logging
+import math
+import os
+import time as _time
+import urllib.parse
+import urllib.request
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -358,6 +364,7 @@ def render_html(stats: dict) -> str:
     wind = stats["wind_max"]
     heat = stats.get("heat") or {}
     hum_now = stats.get("humidity_now") or {}
+    epagri = stats.get("epagri")
     generated = _to_local(stats["generated_at"])
     gen_str = generated.strftime("%H:%M") if generated else "—"
 
@@ -372,6 +379,21 @@ def render_html(stats: dict) -> str:
         )
     if not rows:
         rows = '<tr><td colspan="6">Sem medições registradas.</td></tr>'
+
+    epagri_card = ""
+    epagri_foot = ""
+    if epagri:
+        ours = ""
+        if heat.get("current_temp") is not None:
+            ours = (f" • nossa estação às {_fmt_time(heat.get('current_at'))}: "
+                    f"{_fmt_num(heat.get('current_temp'))} °C • "
+                    f"{_fmt_num(heat.get('current_hum'), 0)} %")
+        epagri_card = f"""
+<div class="card wide"><div class="label">Referência oficial — Epagri/Ciram, Tubarão (Cetuba)</div>
+<div class="big">{_fmt_num(epagri['temp'])} °C • {_fmt_num(epagri['hum'], 0)} %</div>
+<div class="small">sensação calculada {_fmt_num(epagri['sensation'])} °C • leitura das {epagri['at'].strftime('%H:%M')}{ours}</div></div>"""
+        epagri_foot = (" Referência oficial: Epagri/Ciram (Agroconnect), "
+                       "estação Tubarão – Cetuba.")
 
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -409,7 +431,7 @@ Atualizado às {gen_str} (horário de Brasília) • dados coletados a cada 20 m
 <div class="card wide"><div class="labelrow"><span class="label">Sensação térmica</span><button type="button" class="hint" data-target="heat-hint" aria-label="Como a sensação térmica é calculada">?</button></div>
 <div class="big">{_fmt_num(heat.get('current'))} °C</div>
 <div class="small">agora, às {_fmt_time(heat.get('current_at'))} • máxima do dia {_fmt_num(heat.get('max'))} °C às {_fmt_time(heat.get('max_at'))}</div>
-<div class="hint-body" id="heat-hint" hidden>{_heat_hint_html(heat)}</div></div>
+<div class="hint-body" id="heat-hint" hidden>{_heat_hint_html(heat)}</div></div>{epagri_card}
 <div class="card"><div class="label">Umidade</div>
 <div class="big">{_fmt_num(hum_now.get('value'), 0)} %</div>
 <div class="small">agora, às {_fmt_time(hum_now.get('at'))} • média do dia {_fmt_num(day['havg'], 0)} % • mín {_fmt_num(day['hmin'], 0)} % • máx {_fmt_num(day['hmax'], 0)} %</div></div>
@@ -429,7 +451,7 @@ Atualizado às {gen_str} (horário de Brasília) • dados coletados a cada 20 m
 <tbody>{rows}</tbody>
 </table>
 <p class="foot">Fonte: plantaragronomia.eng.br — estação Ecowitt ITWH 1090
-(Monte Castelo, Tubarão) e gráfico do nível do Rio Tubarão. Página gerada
+(Monte Castelo, Tubarão) e gráfico do nível do Rio Tubarão.{epagri_foot} Página gerada
 automaticamente pelo scraper; os dados são coletados a cada 20 minutos e
 a página é republicada a cada hora.</p>
 </div>
@@ -450,12 +472,114 @@ def _fmt_dir(direction) -> str:
     return direction if direction else ""
 
 
+# --- Referência oficial Epagri/Ciram (Agroconnect) -------------------------
+# Endpoint interno do mapa do Agroconnect, sem login, descoberto por
+# engenharia reversa em 24/12/2026 (detalhes em epagri-endpoint.md).
+# Não é API documentada: pode mudar sem aviso. Por isso é fonte
+# complementar — qualquer falha aqui só faz o card sumir da página.
+_EPAGRI_BASE = "https://ciram.epagri.sc.gov.br/agroconnect/busca.jsp"
+_EPAGRI_LPTYA = "CbkYTPgEQbNLja"
+_EPAGRI_KEY_PREFIX = "1A853d23"
+_EPAGRI_STATION = "1047"  # Tubarão – Cetuba/Epagri
+_EPAGRI_TEMP = (192, 3)   # (cd_variavel, grupo) temperatura instantânea
+_EPAGRI_HUM = (212, 3)    # umidade relativa instantânea
+
+
+def _epagri_query(cd_variavel: int, grupo: int, now_ms: int | None = None):
+    """Query string + ka (chave de decodificação) como o mapa monta."""
+    if now_ms is None:
+        now_ms = int(_time.time() * 1000)
+    today = datetime.now(LOCAL_TZ)
+    data = today.strftime("%d-%m-%Y")
+    parte1 = int(math.pow(1, 3) * today.year * (today.month * 12)
+                 * (30 * today.day))
+    ka = str(now_ms)[:-5]
+    params = [("cd_estacao", 0), ("cd_cultura", 0), ("produto", "horario"),
+              ("cd_variavel", cd_variavel), ("grupo", grupo), ("data", data),
+              ("nhoras", 1), ("estado_", "0"), ("tipoEstacao_", "todas"),
+              ("dt", now_ms), ("date", f"{parte1}0"), ("idestacao", ": 0"),
+              ("ka", ka)]
+    return urllib.parse.urlencode(params, quote_via=urllib.parse.quote), ka
+
+
+def _epagri_decode(resp: str, ka: str) -> str:
+    """Desfaz a ofuscação da resposta (marcador final + base64 + XOR)."""
+    resp = resp.replace("\r", "").replace("\n", "")
+    marker, j = "", 0
+    for i in range(0, len(_EPAGRI_LPTYA), 2):
+        marker += ka[j] + _EPAGRI_LPTYA[i:i + 2]
+        j += 1
+    marker += str(j)
+    payload = resp[:resp.rfind(marker)]
+    s = base64.b64decode(payload).decode("utf-8")
+    key = _EPAGRI_KEY_PREFIX + ka
+    chars, n, j = list(s), len(s), 0
+    for i in range(n // 2):
+        if j >= len(key):
+            j = 0
+        k = ord(key[j])
+        chars[i], chars[n - 1 - i] = (chr(ord(chars[n - 1 - i]) ^ k),
+                                      chr(ord(chars[i]) ^ k))
+        j += 1
+    return "".join(chars)
+
+
+def _epagri_parse(decoded: str, cd_estacao: str = _EPAGRI_STATION):
+    """Extrai (valor, 'DD/MM/YYYY HH:MM') da estação, ou None."""
+    if decoded.strip() == "Tente Novamente":
+        return None
+    for rec in decoded.split(";;"):
+        f = rec.replace("\\n", "").split(",")
+        if len(f) >= 7 and f[0].strip() == cd_estacao:
+            return float(f[4]), f[6].strip()
+    return None
+
+
+def _epagri_value(cd_variavel: int, grupo: int, timeout: int = 45):
+    qs, ka = _epagri_query(cd_variavel, grupo)
+    req = urllib.request.Request(
+        _EPAGRI_BASE + "?" + qs, data=b"", method="POST", headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) "
+                          "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+            "Referer": "https://ciram.epagri.sc.gov.br/agroconnect/",
+            "X-Requested-With": "XMLHttpRequest",
+        })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", errors="replace")
+    return _epagri_parse(_epagri_decode(raw, ka))
+
+
+def fetch_epagri():
+    """Temperatura/umidade oficiais da Epagri (Tubarão) ou None.
+
+    Nunca levanta exceção: qualquer falha (rede, timeout, mudança no
+    endpoint) devolve None e o dashboard segue sem o card.
+    """
+    try:
+        temp = _epagri_value(*_EPAGRI_TEMP)
+        hum = _epagri_value(*_EPAGRI_HUM)
+        if not temp or not hum:
+            return None
+        at = datetime.strptime(temp[1], "%d/%m/%Y %H:%M")
+        return {"temp": temp[0], "hum": hum[0], "at": at,
+                "sensation": heat_index_c(temp[0], hum[0])}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Referência Epagri indisponível: %s", exc)
+        return None
+
+
 def update_dashboard(conn, out_path=None, now: datetime | None = None):
     """Calcula os agregados e grava docs/index.html. Nunca levanta exceção:
     devolve o caminho gravado, ou None se não foi possível (a coleta
     continua normalmente — o dashboard é só um extra)."""
     try:
         stats = fetch_stats(conn, now=now)
+        # Referência Epagri: só na execução que publica a página
+        # (minuto local < 20, a das :07), para não chamar o Agroconnect
+        # a cada 20 min. EPAGRI_FORCE=1 força (teste/manual).
+        local_now = datetime.now(LOCAL_TZ)
+        if local_now.minute < 20 or os.environ.get("EPAGRI_FORCE") == "1":
+            stats["epagri"] = fetch_epagri()
         html = render_html(stats)
         path = Path(out_path) if out_path else (
             Path(__file__).resolve().parent / "docs" / "index.html")
