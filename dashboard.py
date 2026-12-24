@@ -209,6 +209,15 @@ def fetch_stats(conn, now: datetime | None = None) -> dict:
         )
         stats["recent"] = cur.fetchall()
 
+    # Umidade "agora" = última medição (o card mostra também a média
+    # do dia, que sozinha confundia: de manhã a média ainda carrega a
+    # umidade alta da madrugada).
+    if stats["recent"]:
+        stats["humidity_now"] = {"value": stats["recent"][0][2],
+                                 "at": stats["recent"][0][0]}
+    else:
+        stats["humidity_now"] = {"value": None, "at": None}
+
     # Sensação térmica: calculada medição a medição (temperatura +
     # umidade do mesmo instante), então busca os pares do dia inteiro
     # — no máximo 72 linhas — e tira a atual e a máxima em Python.
@@ -348,6 +357,7 @@ def render_html(stats: dict) -> str:
     rain = stats["rain"]
     wind = stats["wind_max"]
     heat = stats.get("heat") or {}
+    hum_now = stats.get("humidity_now") or {}
     generated = _to_local(stats["generated_at"])
     gen_str = generated.strftime("%H:%M") if generated else "—"
 
@@ -401,8 +411,8 @@ Atualizado às {gen_str} (horário de Brasília) • dados coletados a cada 20 m
 <div class="small">agora, às {_fmt_time(heat.get('current_at'))} • máxima do dia {_fmt_num(heat.get('max'))} °C às {_fmt_time(heat.get('max_at'))}</div>
 <div class="hint-body" id="heat-hint" hidden>{_heat_hint_html(heat)}</div></div>
 <div class="card"><div class="label">Umidade</div>
-<div class="big">{_fmt_num(day['havg'], 0)} %</div>
-<div class="small">mín {_fmt_num(day['hmin'], 0)} % • máx {_fmt_num(day['hmax'], 0)} %</div></div>
+<div class="big">{_fmt_num(hum_now.get('value'), 0)} %</div>
+<div class="small">agora, às {_fmt_time(hum_now.get('at'))} • média do dia {_fmt_num(day['havg'], 0)} % • mín {_fmt_num(day['hmin'], 0)} % • máx {_fmt_num(day['hmax'], 0)} %</div></div>
 <div class="card"><div class="label">Vento máximo</div>
 <div class="big">{_fmt_num(wind['speed'])} km/h</div>
 <div class="small">{_fmt_dir(wind['direction'])} às {_fmt_time(wind['at'])}</div></div>
