@@ -163,6 +163,10 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("28,3 °C × 60% de umidade", html)
         self.assertIn("vento agora é de 12 km/h NE", html)
         self.assertIn("Rothfusz", html)
+        # Umidade: número grande é a última medição (84%), com a média
+        # do dia (75%) rotulada na linha de baixo.
+        self.assertIn("84 %", html)
+        self.assertIn("média do dia 75 %", html)
 
     def test_heat_index_matches_noaa_chart(self):
         # Valores da tabela do NOAA (índice de calor), convertidos p/ °C.
