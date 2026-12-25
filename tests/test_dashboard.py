@@ -194,6 +194,50 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("—", html)
         self.assertIn("Sem medições registradas.", html)
 
+    def test_epagri_decode_parse_roundtrip(self):
+        # Codifica como o servidor (XOR com troca simétrica + base64 +
+        # marcador final) e confere que decode+parse recuperam o valor.
+        import base64
+        ka = "17665812"
+        plain = ("9999,Outra,-49.0,-28.4,30.0,X,24/12/2026 13:00,4,Epagri;;"
+                 "1047,Tubarão - Cetuba/Epagri,-49.01191,-28.43372,33.76,"
+                 "Tubarão,24/12/2026 13:00,4,Epagri;;")
+        key = dashboard._EPAGRI_KEY_PREFIX + ka
+        chars, n, j = list(plain), len(plain), 0
+        for i in range(n // 2):
+            if j >= len(key):
+                j = 0
+            k = ord(key[j])
+            chars[i], chars[n - 1 - i] = (chr(ord(chars[n - 1 - i]) ^ k),
+                                          chr(ord(chars[i]) ^ k))
+            j += 1
+        marker, j = "", 0
+        for i in range(0, len(dashboard._EPAGRI_LPTYA), 2):
+            marker += ka[j] + dashboard._EPAGRI_LPTYA[i:i + 2]
+            j += 1
+        marker += str(j)
+        resp = base64.b64encode("".join(chars).encode()).decode() + marker
+        decoded = dashboard._epagri_decode(resp, ka)
+        self.assertEqual(dashboard._epagri_parse(decoded),
+                         (33.76, "24/12/2026 13:00"))
+        self.assertIsNone(dashboard._epagri_parse("Tente Novamente"))
+        self.assertIsNone(dashboard._epagri_parse("9999,X,0,0,1,Y,24/12/2026 13:00,4,Z;;"))
+
+    def test_render_html_with_epagri_card(self):
+        now = datetime(2026, 12, 8, 11, 0, tzinfo=timezone.utc)
+        stats = dashboard.fetch_stats(_stats_conn(), now=now)
+        # Sem referência: card não aparece.
+        self.assertNotIn("Epagri/Ciram", dashboard.render_html(stats))
+        stats["epagri"] = {"temp": 33.76, "hum": 82.5,
+                           "at": datetime(2026, 12, 8, 8, 0),
+                           "sensation": 52.6}
+        html = dashboard.render_html(stats)
+        self.assertIn("Referência oficial — Epagri/Ciram", html)
+        self.assertIn("33,8 °C • 82 %", html)
+        self.assertIn("sensação calculada 52,6 °C", html)
+        self.assertIn("leitura das 08:00", html)
+        self.assertIn("nossa estação às", html)
+
     def test_update_dashboard_writes_file(self):
         import tempfile
         now = datetime(2026, 12, 8, 11, 0, tzinfo=timezone.utc)
